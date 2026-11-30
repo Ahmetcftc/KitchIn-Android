@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "932565307663",
+    "project_id": "kitch-in-fe2a0",
+    "storage_bucket": "kitch-in-fe2a0.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:932565307663:android:a1d95b3e0d869d1df3ae7a",
+        "android_client_info": {
+          "package_name": "com.example.kitchin"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDxfv3p6ZA0uhHiwM3d45ugbfT-8afnHkU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
