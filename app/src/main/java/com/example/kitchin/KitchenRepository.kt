@@ -1,0 +1,369 @@
+package com.example.kitchin
+
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import java.util.Locale
+
+class KitchenRepository {
+    private val db = FirebaseFirestore.getInstance()
+    private val auth = FirebaseAuth.getInstance()
+    private val trLocale = Locale.forLanguageTag("tr-TR")
+
+    // --- YARDIMCI FONKSİYONLAR ---
+
+    private fun davetKoduUret(): String {
+        val karakterler = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        return (1..6).map { karakterler.random() }.joinToString("")
+    }
+
+    private fun normalizeAd(ad: String): String = ad.trim().lowercase(trLocale)
+
+    private fun normalizeBirim(birim: String): String =
+        birim.trim().uppercase(trLocale).ifEmpty { "ADET" }
+
+    // --- EV / ORTAK ALAN İŞLEMLERİ ---
+
+    // Yeni ortak mutfak/ev oluşturur ve oluşturan kullanıcıyı bu eve bağlar
+    fun evOlustur(aileAdi: String, onResult: (Boolean, String?) -> Unit) {
+        val uid = auth.currentUser?.uid
+        if (uid == null) {
+            onResult(false, "Önce giriş yapmalısınız.")
+            return
+        }
+
+        val temizAileAdi = aileAdi.trim()
+        if (temizAileAdi.isEmpty()) {
+            onResult(false, "Lütfen bir ev veya aile adı girin.")
+            return
+        }
+
+        val evRef = db.collection("Households").document()
+        val evId = evRef.id
+        val davetKodu = davetKoduUret()
+
+        val yeniEv = Household(
+            evId = evId,
+            aileAdi = temizAileAdi,
+            davetKodu = davetKodu,
+            uyeler = listOf(uid)
+        )
+
+        val batch = db.batch()
+        batch.set(evRef, yeniEv)
+        batch.set(
+            db.collection("Users").document(uid),
+            mapOf("evId" to evId),
+            SetOptions.merge()
+        )
+
+        batch.commit()
+            .addOnSuccessListener { onResult(true, evId) }
+            .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+    }
+
+    // Davet koduyla var olan bir eve katılır
+    fun davetKoduIleEveKatil(davetKodu: String, onResult: (Boolean, String?) -> Unit) {
+        val uid = auth.currentUser?.uid
+        if (uid == null) {
+            onResult(false, "Önce giriş yapmalısınız.")
+            return
+        }
+
+        val temizKod = davetKodu.trim().uppercase(Locale.ROOT)
+        if (temizKod.isEmpty()) {
+            onResult(false, "Davet kodu boş olamaz.")
+            return
+        }
+
+        db.collection("Households")
+            .whereEqualTo("davetKodu", temizKod)
+            .limit(1)
+            .get()
+            .addOnSuccessListener { snapshot ->
+                val evDoc = snapshot.documents.firstOrNull()
+                if (evDoc == null) {
+                    onResult(false, "Bu davet koduna ait bir ev bulunamadı.")
+                    return@addOnSuccessListener
+                }
+
+                val evId = evDoc.id
+                val batch = db.batch()
+                batch.update(evDoc.reference, "uyeler", FieldValue.arrayUnion(uid))
+                batch.set(
+                    db.collection("Users").document(uid),
+                    mapOf("evId" to evId),
+                    SetOptions.merge()
+                )
+
+                batch.commit()
+                    .addOnSuccessListener { onResult(true, evId) }
+                    .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+            }
+            .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+    }
+
+    // Evin bilgilerini (aile adı, davet kodu, üyeler) tek seferlik getirir
+    fun evBilgisiniGetir(evId: String, onResult: (Household?) -> Unit) {
+        if (evId.isBlank()) {
+            onResult(null)
+            return
+        }
+        db.collection("Households").document(evId)
+            .get()
+            .addOnSuccessListener { doc -> onResult(doc.toObject(Household::class.java)) }
+            .addOnFailureListener { onResult(null) }
+    }
+
+    // --- ORTAK ENVANTER İŞLEMLERİ ---
+
+    // Evin envanterini canlı dinler (bir üye ekleyince herkesin ekranı anında güncellenir)
+    fun envanteriDinle(evId: String): Flow<List<InventoryItem>> = callbackFlow {
+        val listener = db.collection("Households").document(evId)
+            .collection("Inventory")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    return@addSnapshotListener
+                }
+                if (snapshot != null) {
+                    trySend(snapshot.toObjects(InventoryItem::class.java))
+                }
+            }
+        awaitClose { listener.remove() }
+    }
+
+    // Tek ürün ekler (varsa miktarını artırır)
+    fun urunEkle(evId: String, urun: InventoryItem, onResult: (Boolean, String?) -> Unit) {
+        topluUrunEkle(evId, listOf(urun), onResult)
+    }
+
+    // Barış'ın fiş/ses modülünden gelen ürün listesini topluca kaydeder.
+    // Aynı isim ve birimde ürün zaten varsa miktarını üstüne ekler.
+    fun topluUrunEkle(
+        evId: String,
+        urunler: List<InventoryItem>,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        if (evId.isBlank()) {
+            onResult(false, "Geçerli bir ev seçili değil.")
+            return
+        }
+        if (urunler.isEmpty()) {
+            onResult(false, "Eklenecek ürün bulunamadı.")
+            return
+        }
+
+        val envanterRef = db.collection("Households").document(evId).collection("Inventory")
+
+        envanterRef.get()
+            .addOnSuccessListener { snapshot ->
+                val mevcutMap = mutableMapOf<Pair<String, String>, InventoryItem>()
+                for (mevcut in snapshot.toObjects(InventoryItem::class.java)) {
+                    val anahtar = Pair(normalizeAd(mevcut.urunAdi), normalizeBirim(mevcut.birim))
+                    mevcutMap[anahtar] = mevcut
+                }
+
+                val batch = db.batch()
+                var islenenSayisi = 0
+
+                for (gelen in urunler) {
+                    val temizAd = gelen.urunAdi.trim()
+                    if (temizAd.isEmpty() || gelen.miktar <= 0.0) continue
+
+                    val birim = normalizeBirim(gelen.birim)
+                    val anahtar = Pair(normalizeAd(temizAd), birim)
+                    val mevcut = mevcutMap[anahtar]
+
+                    if (mevcut != null) {
+                        val yeniMiktar = mevcut.miktar + gelen.miktar
+                        val guncelUrun = mevcut.copy(
+                            miktar = yeniMiktar,
+                            sonTuketimTarihi = gelen.sonTuketimTarihi ?: mevcut.sonTuketimTarihi
+                        )
+                        batch.set(envanterRef.document(mevcut.urunId), guncelUrun)
+                        mevcutMap[anahtar] = guncelUrun
+                    } else {
+                        val yeniId = gelen.urunId.ifBlank { envanterRef.document().id }
+                        val yeniUrun = gelen.copy(
+                            urunId = yeniId,
+                            urunAdi = temizAd,
+                            birim = birim
+                        )
+                        batch.set(envanterRef.document(yeniId), yeniUrun)
+                        mevcutMap[anahtar] = yeniUrun
+                    }
+                    islenenSayisi++
+                }
+
+                if (islenenSayisi == 0) {
+                    onResult(false, "Geçerli ürün bulunamadı.")
+                    return@addOnSuccessListener
+                }
+
+                batch.commit()
+                    .addOnSuccessListener { onResult(true, "$islenenSayisi ürün envantere eklendi.") }
+                    .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+            }
+            .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+    }
+
+    // Ürünün miktarını veya bilgilerini günceller (miktar 0 veya altına düşerse siler)
+    fun urunGuncelle(evId: String, urun: InventoryItem, onResult: (Boolean, String?) -> Unit) {
+        if (urun.urunId.isBlank()) {
+            onResult(false, "Ürün ID bulunamadı.")
+            return
+        }
+        if (urun.miktar <= 0.0) {
+            urunSil(evId, urun.urunId, onResult)
+            return
+        }
+
+        db.collection("Households").document(evId)
+            .collection("Inventory").document(urun.urunId)
+            .set(urun)
+            .addOnSuccessListener { onResult(true, "Ürün güncellendi.") }
+            .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+    }
+
+    // Ürünü envanterden tamamen siler
+    fun urunSil(evId: String, urunId: String, onResult: (Boolean, String?) -> Unit) {
+        db.collection("Households").document(evId)
+            .collection("Inventory").document(urunId)
+            .delete()
+            .addOnSuccessListener { onResult(true, "Ürün silindi.") }
+            .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+    }
+
+    // Mustafa'nın "Yemeği yaptım" butonu için: kullanılan malzemeleri stoktan düşer
+    fun stoktanDus(
+        evId: String,
+        kullanilanlar: List<Pair<String, Double>>,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        if (evId.isBlank() || kullanilanlar.isEmpty()) {
+            onResult(false, "Düşülecek malzeme bulunamadı.")
+            return
+        }
+
+        val envanterRef = db.collection("Households").document(evId).collection("Inventory")
+
+        envanterRef.get()
+            .addOnSuccessListener { snapshot ->
+                val mevcutMap = mutableMapOf<String, InventoryItem>()
+                for (mevcut in snapshot.toObjects(InventoryItem::class.java)) {
+                    mevcutMap[normalizeAd(mevcut.urunAdi)] = mevcut
+                }
+
+                val batch = db.batch()
+                for ((ad, dusulecekMiktar) in kullanilanlar) {
+                    if (dusulecekMiktar <= 0.0) continue
+                    val anahtar = normalizeAd(ad)
+                    val mevcut = mevcutMap[anahtar] ?: continue
+                    val kalan = mevcut.miktar - dusulecekMiktar
+
+                    if (kalan <= 0.0) {
+                        batch.delete(envanterRef.document(mevcut.urunId))
+                        mevcutMap.remove(anahtar)
+                    } else {
+                        val guncel = mevcut.copy(miktar = kalan)
+                        batch.update(envanterRef.document(mevcut.urunId), "miktar", kalan)
+                        mevcutMap[anahtar] = guncel
+                    }
+                }
+
+                batch.commit()
+                    .addOnSuccessListener { onResult(true, "Stok güncellendi.") }
+                    .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+            }
+            .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+    }
+
+    // --- ORTAK ALIŞVERİŞ LİSTESİ İŞLEMLERİ ---
+
+    // Ortak alışveriş listesini canlı dinler
+    fun alisverisListesiniDinle(evId: String): Flow<List<ShoppingItem>> = callbackFlow {
+        val listener = db.collection("Households").document(evId)
+            .collection("ShoppingList")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    return@addSnapshotListener
+                }
+                if (snapshot != null) {
+                    trySend(snapshot.toObjects(ShoppingItem::class.java))
+                }
+            }
+        awaitClose { listener.remove() }
+    }
+
+    // Ortak alışveriş listesine yeni ürün ekler
+    fun alisverisListesineEkle(
+        evId: String,
+        urunAdi: String,
+        miktar: Double = 1.0,
+        birim: String = "ADET",
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        val temizAd = urunAdi.trim()
+        if (evId.isBlank() || temizAd.isEmpty()) {
+            onResult(false, "Ev veya ürün adı geçersiz.")
+            return
+        }
+
+        val listeRef = db.collection("Households").document(evId).collection("ShoppingList").document()
+        val yeniKayit = ShoppingItem(
+            listeId = listeRef.id,
+            urunAdi = temizAd,
+            miktar = if (miktar > 0.0) miktar else 1.0,
+            birim = normalizeBirim(birim),
+            durum = "Alınacak",
+            ekleyenUye = auth.currentUser?.uid ?: ""
+        )
+
+        listeRef.set(yeniKayit)
+            .addOnSuccessListener { onResult(true, "Alışveriş listesine eklendi.") }
+            .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+    }
+
+    // Ürünü "Alındı" olarak işaretler ve istenirse otomatik ortak envantere aktarır
+    fun alindiIsaretleVeEnvantereAktar(
+        evId: String,
+        item: ShoppingItem,
+        envantereAktar: Boolean = true,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        if (item.listeId.isBlank()) {
+            onResult(false, "Liste öğesi geçersiz.")
+            return
+        }
+
+        db.collection("Households").document(evId)
+            .collection("ShoppingList").document(item.listeId)
+            .update("durum", "Alındı")
+            .addOnSuccessListener {
+                if (envantereAktar) {
+                    val yeniEnvanterUrunu = InventoryItem(
+                        urunAdi = item.urunAdi,
+                        miktar = item.miktar,
+                        birim = item.birim
+                    )
+                    urunEkle(evId, yeniEnvanterUrunu, onResult)
+                } else {
+                    onResult(true, "Alındı olarak işaretlendi.")
+                }
+            }
+            .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+    }
+
+    // Alışveriş listesinden ürün siler
+    fun alisveristenSil(evId: String, listeId: String, onResult: (Boolean, String?) -> Unit) {
+        db.collection("Households").document(evId)
+            .collection("ShoppingList").document(listeId)
+            .delete()
+            .addOnSuccessListener { onResult(true, "Listeden silindi.") }
+            .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+    }
+}
