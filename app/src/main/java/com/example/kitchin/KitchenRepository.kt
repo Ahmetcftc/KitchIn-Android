@@ -587,4 +587,95 @@ fun tarifiOnaylaVeStoktanDus(
             .addOnSuccessListener { onResult(true, "Listeden silindi.") }
             .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
     }
+
+
+    // --- AİLE SOHBETİ & BİLDİRİM İŞLEMLERİ ---
+
+    // Evin sohbet mesajlarını canlı olarak dinler (zaman sırasıyla)
+    fun sohbetiDinle(evId: String): Flow<List<ChatMessage>> = callbackFlow {
+        val listener = db.collection("Households").document(evId)
+            .collection("Messages")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    return@addSnapshotListener
+                }
+                if (snapshot != null) {
+                    val mesajlar = snapshot.toObjects(ChatMessage::class.java)
+                        .sortedBy { it.zamanDamgasi }
+                    trySend(mesajlar)
+                }
+            }
+        awaitClose { listener.remove() }
+    }
+
+    // Aile sohbetine yeni mesaj gönderir
+    // Aile sohbetine yeni mesaj gönderir (isteğe bağlı ürün isteğiyle birlikte)
+    fun mesajGonder(
+        evId: String,
+        gonderenAd: String,
+        metin: String,
+        istenenUrun: String = "",
+        istenenMiktar: Double = 1.0,
+        istenenBirim: String = "ADET",
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        val uid = auth.currentUser?.uid
+        val temizMetin = metin.trim()
+        val temizUrun = istenenUrun.trim()
+
+        if (uid == null || evId.isBlank() || (temizMetin.isEmpty() && temizUrun.isEmpty())) {
+            onResult(false, "Mesaj boş olamaz.")
+            return
+        }
+
+        val birim = normalizeBirim(istenenBirim)
+        val miktar = if (istenenMiktar > 0.0) istenenMiktar else 1.0
+        val gosterilecekMetin = temizMetin.ifEmpty { "$temizUrun lazım ($miktar $birim)" }
+
+        val mesajRef = db.collection("Households").document(evId)
+            .collection("Messages").document()
+
+        val yeniMesaj = ChatMessage(
+            mesajId = mesajRef.id,
+            gonderenId = uid,
+            gonderenAd = gonderenAd.ifBlank { "Aile Üyesi" },
+            metin = gosterilecekMetin,
+            zamanDamgasi = System.currentTimeMillis(),
+            istenenUrun = temizUrun,
+            istenenMiktar = miktar,
+            istenenBirim = birim,
+            alisveriseEklendiMi = false
+        )
+
+        mesajRef.set(yeniMesaj)
+            .addOnSuccessListener { onResult(true, "Mesaj gönderildi.") }
+            .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+    }
+
+    // Sohbet mesajından doğrudan ortak alışveriş listesine ürün ekler ve mesajı işaretler
+    fun mesajdanAlisveriseEkle(
+        evId: String,
+        mesaj: ChatMessage,
+        urunAdi: String,
+        miktar: Double = 1.0,
+        birim: String = "ADET",
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        alisverisListesineEkle(evId, urunAdi, miktar, birim) { ok, msg ->
+            if (ok && mesaj.mesajId.isNotBlank()) {
+                db.collection("Households").document(evId)
+                    .collection("Messages").document(mesaj.mesajId)
+                    .update("alisveriseEklendiMi", true)
+            }
+            onResult(ok, msg)
+        }
+    }
+
+    // Cihazın FCM bildirim token'ını aktif kullanıcının Firestore kaydına yazar
+    fun fcmTokenKaydet(token: String) {
+        val uid = auth.currentUser?.uid ?: return
+        if (token.isBlank()) return
+        db.collection("Users").document(uid)
+            .set(mapOf("fcmToken" to token), SetOptions.merge())
+    }
 }
