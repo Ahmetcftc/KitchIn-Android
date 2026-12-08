@@ -1,5 +1,7 @@
 package com.example.kitchin
 
+import java.util.UUID
+
 // Kullanıcı bilgisi (Firestore: Users/{userId})
 data class User(
     val userId: String = "",
@@ -37,3 +39,30 @@ data class ShoppingItem(
     val durum: String = "Alınacak",   // "Alınacak" veya "Alındı"
     val ekleyenUye: String = ""
 )
+// AI tarafından üretilen tarifin malzemesi
+data class RecipeIngredient(
+    val name: String = "",
+    val quantity: Double = 0.0,
+    val unit: String = "",
+    val fromInventory: Boolean = false,
+    val inventoryId: String? = null
+)
+
+// Gemini tarafından üretilen tarif
+data class Recipe(
+    val title: String = "",
+    val description: String = "",
+    val preparationTimeMinutes: Int = 0,
+    val servings: Int = 2,
+    val ingredients: List<RecipeIngredient> = emptyList(),
+    val missingItems: List<String> = emptyList(),
+    val steps: List<String> = emptyList(),
+    val confirmationId: String = UUID.randomUUID().toString()
+)
+
+// Tarif üretme modları
+enum class RecipeMode(val value: String) {
+    IN_STOCK("in_stock"),
+    MISSING_ITEMS("missing_items"),
+    EXPIRING_SOON("expiring_soon")
+}

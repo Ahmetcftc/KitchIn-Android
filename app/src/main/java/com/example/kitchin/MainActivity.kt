@@ -13,10 +13,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.kitchin.ui.theme.KitchInTheme
+import android.content.pm.ApplicationInfo
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.functions.FirebaseFunctions
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Firebase Emulator bağlantıları (yalnızca Debug)
+        if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+
+            FirebaseAuth.getInstance()
+                .useEmulator("10.0.2.2", 9099)
+
+            FirebaseFirestore.getInstance()
+                .useEmulator("10.0.2.2", 8080)
+
+            FirebaseFunctions.getInstance("us-central1")
+                .useEmulator("10.0.2.2", 5001)
+        }
         enableEdgeToEdge()
         setContent {
             KitchInTheme {
@@ -239,19 +255,24 @@ fun KitchInTestApp(modifier: Modifier = Modifier) {
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(
+                    selected = seciliSekme == 0,
                     onClick = { seciliSekme = 0 },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Envanter")
-                }
-                OutlinedButton(
+                    label = { Text("Envanter") }
+                )
+
+                FilterChip(
+                    selected = seciliSekme == 1,
                     onClick = { seciliSekme = 1 },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Alışveriş Listesi")
-                }
+                    label = { Text("Alışveriş") }
+                )
+
+                FilterChip(
+                    selected = seciliSekme == 2,
+                    onClick = { seciliSekme = 2 },
+                    label = { Text("AI Tarif") }
+                )
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -344,7 +365,7 @@ fun KitchInTestApp(modifier: Modifier = Modifier) {
                         }
                     }
                 }
-            } else {
+            }  else if (seciliSekme == 1) {
                 val alisveris by repo.alisverisListesiniDinle(evId).collectAsState(initial = emptyList())
 
                 Button(
@@ -394,6 +415,11 @@ fun KitchInTestApp(modifier: Modifier = Modifier) {
                         }
                     }
                 }
+            } else {
+                AiRecipeScreen(
+                    repo = repo,
+                    onStatus = { durumMesaji = it }
+                )
             }
         }
     }
