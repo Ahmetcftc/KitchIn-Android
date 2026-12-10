@@ -1,5 +1,9 @@
 package com.example.kitchin
 
+import com.google.firebase.Firebase
+import com.google.firebase.initialize
+import com.google.firebase.appcheck.appCheck
+import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -21,17 +25,13 @@ import com.google.firebase.functions.FirebaseFunctions
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Firebase Emulator bağlantıları (yalnızca Debug)
+        // Firebase App Check - yalnızca Debug
         if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            Firebase.initialize(context = this)
 
-            FirebaseAuth.getInstance()
-                .useEmulator("10.0.2.2", 9099)
-
-            FirebaseFirestore.getInstance()
-                .useEmulator("10.0.2.2", 8080)
-
-            FirebaseFunctions.getInstance("us-central1")
-                .useEmulator("10.0.2.2", 5001)
+            Firebase.appCheck.installAppCheckProviderFactory(
+                DebugAppCheckProviderFactory.getInstance()
+            )
         }
         enableEdgeToEdge()
         setContent {

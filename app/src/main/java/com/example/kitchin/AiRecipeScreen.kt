@@ -239,20 +239,9 @@ fun AiRecipeScreen(
 
                             busyRecipeId = recipe.confirmationId
 
-                            val ingredientsForRequest: List<Map<String, Any?>> =
-                                recipe.ingredients.map { ingredient ->
-                                    mapOf(
-                                        "inventoryId" to ingredient.inventoryId,
-                                        "quantity" to ingredient.quantity,
-                                        "unit" to ingredient.unit,
-                                        "fromInventory" to ingredient.fromInventory
-                                    )
-                                }
-
                             repo.tarifiOnaylaVeStoktanDus(
                                 confirmationId = recipe.confirmationId,
-                                recipeTitle = recipe.title,
-                                recipeIngredients = ingredientsForRequest
+                                recipeIngredients = recipe.ingredients
                             ) { success, message ->
 
                                 busyRecipeId = null
