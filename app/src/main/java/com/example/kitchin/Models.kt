@@ -7,7 +7,8 @@ data class User(
     val userId: String = "",
     val ad: String = "",
     val email: String = "",
-    val evId: String = ""
+    val evId: String = "",
+    val fcmToken: String = ""
 )
 
 // Ortak ev / mutfak bilgisi (Firestore: Households/{evId})
@@ -39,6 +40,7 @@ data class ShoppingItem(
     val durum: String = "Alınacak",   // "Alınacak" veya "Alındı"
     val ekleyenUye: String = ""
 )
+
 // AI tarafından üretilen tarifin malzemesi
 data class RecipeIngredient(
     val name: String = "",
@@ -66,3 +68,33 @@ enum class RecipeMode(val value: String) {
     MISSING_ITEMS("missing_items"),
     EXPIRING_SOON("expiring_soon")
 }
+
+// Aile sohbeti mesajı (Firestore: Households/{evId}/Messages/{mesajId})
+// Aile sohbeti mesajı (Firestore: Households/{evId}/Messages/{mesajId})
+data class ChatMessage(
+    val mesajId: String = "",
+    val gonderenId: String = "",
+    val gonderenAd: String = "",
+    val metin: String = "",
+    val zamanDamgasi: Long = 0L,
+    val istenenUrun: String = "",
+    val istenenMiktar: Double = 1.0,
+    val istenenBirim: String = "ADET",
+    val alisveriseEklendiMi: Boolean = false
+)
+
+// Kritik stok ve yaklaşan son tüketim tarihi uyarı türleri
+enum class AlertType {
+    BITTI,
+    AZ_KALDI,
+    TARIHI_GECTI,
+    TARIHI_YAKLASIYOR
+}
+
+// Kullanıcıya gösterilecek tek bir uyarı kaydı
+data class StockAlert(
+    val urunId: String = "",
+    val urunAdi: String = "",
+    val tur: AlertType = AlertType.AZ_KALDI,
+    val mesaj: String = ""
+)
