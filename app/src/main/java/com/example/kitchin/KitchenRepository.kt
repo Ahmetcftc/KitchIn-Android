@@ -8,10 +8,31 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import java.util.Locale
+import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.Firebase
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.GenerativeBackend
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+import org.json.JSONObject
+
+import java.text.Normalizer
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.TimeZone
+import java.util.UUID
+import com.google.android.gms.tasks.Tasks
+import com.google.firebase.ai.type.generationConfig
 
 class KitchenRepository {
     private val db = FirebaseFirestore.getInstance()
     private val auth = FirebaseAuth.getInstance()
+    private val functions = FirebaseFunctions.getInstance("us-central1")
     private val trLocale = Locale.forLanguageTag("tr-TR")
 
     // --- YARDIMCI FONKSİYONLAR ---
@@ -25,7 +46,759 @@ class KitchenRepository {
 
     private fun normalizeBirim(birim: String): String =
         birim.trim().uppercase(trLocale).ifEmpty { "ADET" }
+        // Tarif onaylandığında Cloud Function üzerinden stok düşer
 
+    // Tarif onaylandığında kullanılan malzemeleri Firestore üzerinden stoktan düşer
+    fun tarifiOnaylaVeStoktanDus(
+        confirmationId: String,
+        recipeIngredients: List<RecipeIngredient>,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        if (confirmationId.isBlank()) {
+            onResult(false, "Tarif kimliği eksik.")
+            return
+        }
+
+        // Yalnızca gerçekten envanterde bulunan malzemeleri al
+        val stockIngredients = recipeIngredients.filter { it.fromInventory }
+
+        if (stockIngredients.isEmpty()) {
+            onResult(false, "Stoktan düşülecek malzeme bulunamadı.")
+            return
+        }
+
+        if (stockIngredients.any {
+                it.inventoryId.isNullOrBlank() ||
+                        it.quantity <= 0.0 ||
+                        !it.quantity.isFinite() ||
+                        it.unit.isBlank()
+            }
+        ) {
+            onResult(false, "Tarif malzemelerinden biri hatalı.")
+            return
+        }
+
+        val uid = auth.currentUser?.uid
+
+        if (uid == null) {
+            onResult(false, "Önce giriş yapmalısınız.")
+            return
+        }
+
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val alreadyProcessed = Tasks.await(
+                    db.runTransaction { transaction ->
+
+                        // 1. Kullanıcının ev bilgisini al
+                        val userRef = db.collection("Users").document(uid)
+                        val userSnapshot = transaction.get(userRef)
+
+                        if (!userSnapshot.exists()) {
+                            throw IllegalStateException("Kullanıcı kaydı bulunamadı.")
+                        }
+
+                        val evId = userSnapshot.getString("evId")
+
+                        if (evId.isNullOrBlank()) {
+                            throw IllegalStateException("Bir eve bağlı değilsiniz.")
+                        }
+
+                        // 2. Ev üyeliğini kontrol et
+                        val householdRef = db.collection("Households").document(evId)
+                        val householdSnapshot = transaction.get(householdRef)
+
+                        if (!householdSnapshot.exists()) {
+                            throw IllegalStateException("Ev kaydı bulunamadı.")
+                        }
+
+                        val uyeler = householdSnapshot.get("uyeler") as? List<*>
+
+                        if (uyeler == null || !uyeler.contains(uid)) {
+                            throw IllegalStateException("Bu evin üyesi değilsiniz.")
+                        }
+
+                        // 3. Aynı tarif daha önce onaylanmış mı?
+                        val confirmationRef = householdRef
+                            .collection("RecipeConsumptions")
+                            .document(confirmationId)
+
+                        val previousConfirmation = transaction.get(confirmationRef)
+
+                        if (previousConfirmation.exists()) {
+                            return@runTransaction true
+                        }
+
+                        // 4. Kullanılacak ürünlerin kimliklerini al
+                        val inventoryRef = householdRef.collection("Inventory")
+
+                        val inventoryIds = stockIngredients
+                            .mapNotNull { it.inventoryId?.trim() }
+                            .distinct()
+
+                        // Transaction içerisindeki bütün okumaları önce yap
+                        val inventorySnapshots = mutableMapOf<String, com.google.firebase.firestore.DocumentSnapshot>()
+
+                        for (id in inventoryIds) {
+                            inventorySnapshots[id] =
+                                transaction.get(inventoryRef.document(id))
+                        }
+
+                        // 5. Birimleri dönüştürmek için yardımcı fonksiyonlar
+                        fun normalizeUnit(value: String): String {
+                            return Normalizer.normalize(
+                                value.trim().lowercase(trLocale),
+                                Normalizer.Form.NFD
+                            )
+                                .replace("\\p{Mn}+".toRegex(), "")
+                                .replace("ı", "i")
+                                .replace("\\s+".toRegex(), " ")
+                        }
+
+                        fun toBaseAmount(
+                            quantity: Double,
+                            unit: String
+                        ): Pair<String, Double>? {
+
+                            val definitions = mapOf(
+                                "litre" to Pair("volume", 1000.0),
+                                "l" to Pair("volume", 1000.0),
+                                "lt" to Pair("volume", 1000.0),
+                                "ml" to Pair("volume", 1.0),
+                                "mililitre" to Pair("volume", 1.0),
+                                "su bardagi" to Pair("volume", 200.0),
+                                "cay bardagi" to Pair("volume", 100.0),
+                                "yemek kasigi" to Pair("volume", 15.0),
+                                "tatli kasigi" to Pair("volume", 10.0),
+                                "cay kasigi" to Pair("volume", 5.0),
+
+                                "kg" to Pair("mass", 1000.0),
+                                "kilogram" to Pair("mass", 1000.0),
+                                "g" to Pair("mass", 1.0),
+                                "gr" to Pair("mass", 1.0),
+                                "gram" to Pair("mass", 1.0),
+
+                                "adet" to Pair("count", 1.0),
+                                "tane" to Pair("count", 1.0)
+                            )
+
+                            val definition = definitions[normalizeUnit(unit)]
+                                ?: return null
+
+                            return Pair(
+                                definition.first,
+                                quantity * definition.second
+                            )
+                        }
+
+                        fun convertToStockUnit(
+                            quantity: Double,
+                            recipeUnit: String,
+                            stockUnit: String
+                        ): Double? {
+
+                            val requested = toBaseAmount(quantity, recipeUnit)
+                            val stock = toBaseAmount(1.0, stockUnit)
+
+                            if (requested != null && stock != null) {
+                                if (requested.first != stock.first) {
+                                    return null
+                                }
+
+                                return requested.second / stock.second
+                            }
+
+                            if (normalizeUnit(recipeUnit) == normalizeUnit(stockUnit)) {
+                                return quantity
+                            }
+
+                            return null
+                        }
+
+                        // 6. Aynı ürün için miktarları birleştir
+                        val quantitiesToDeduct = mutableMapOf<String, Double>()
+
+                        for (ingredient in stockIngredients) {
+                            val id = ingredient.inventoryId!!.trim()
+                            val snapshot = inventorySnapshots[id]
+                                ?: throw IllegalStateException("Envanter ürünü okunamadı.")
+
+                            if (!snapshot.exists()) {
+                                throw IllegalStateException("${ingredient.name} envanterde bulunamadı.")
+                            }
+
+                            val data = snapshot.data
+                                ?: throw IllegalStateException("Ürün bilgileri okunamadı.")
+
+                            val stockQuantity = (data["miktar"] as? Number)?.toDouble()
+                                ?: throw IllegalStateException("${ingredient.name} stok miktarı hatalı.")
+
+                            val stockUnit = data["birim"] as? String ?: "ADET"
+
+                            if (!stockQuantity.isFinite() || stockQuantity < 0.0) {
+                                throw IllegalStateException("${ingredient.name} stok miktarı geçersiz.")
+                            }
+
+                            val amount = convertToStockUnit(
+                                ingredient.quantity,
+                                ingredient.unit,
+                                stockUnit
+                            ) ?: throw IllegalStateException(
+                                "${ingredient.name} için birim dönüşümü yapılamadı."
+                            )
+
+                            quantitiesToDeduct[id] =
+                                (quantitiesToDeduct[id] ?: 0.0) + amount
+                        }
+
+                        // 7. Bütün stokları kontrol et
+                        val remainingAmounts = mutableMapOf<String, Double>()
+
+                        for ((id, amount) in quantitiesToDeduct) {
+                            val snapshot = inventorySnapshots[id]!!
+                            val currentQuantity =
+                                (snapshot.get("miktar") as? Number)?.toDouble()
+                                    ?: throw IllegalStateException("Stok miktarı okunamadı.")
+
+                            if (currentQuantity + 0.000001 < amount) {
+                                val name = snapshot.getString("urunAdi") ?: id
+                                throw IllegalStateException("$name için stok yetersiz.")
+                            }
+
+                            remainingAmounts[id] = currentQuantity - amount
+                        }
+
+                        // 8. Stokları güncelle
+                        val deductedItems = mutableListOf<Map<String, Any>>()
+
+                        for ((id, amount) in quantitiesToDeduct) {
+                            val snapshot = inventorySnapshots[id]!!
+                            val remaining = remainingAmounts[id]!!
+                            val productRef = inventoryRef.document(id)
+
+                            if (remaining <= 0.000001) {
+                                transaction.delete(productRef)
+                            } else {
+                                transaction.update(productRef, "miktar", remaining)
+                            }
+
+                            deductedItems.add(
+                                mapOf(
+                                    "inventoryId" to id,
+                                    "urunAdi" to (snapshot.getString("urunAdi") ?: id),
+                                    "dusulenMiktar" to amount,
+                                    "kalanMiktar" to maxOf(remaining, 0.0),
+                                    "birim" to (snapshot.getString("birim") ?: "ADET")
+                                )
+                            )
+                        }
+
+                        // 9. Aynı tarifin tekrar stok düşmesini önlemek için kayıt oluştur
+                        transaction.set(
+                            confirmationRef,
+                            mapOf(
+                                "uid" to uid,
+                                "deducted" to deductedItems,
+                                "processedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+
+                        false
+                    }
+                )
+
+                withContext(Dispatchers.Main) {
+                    if (alreadyProcessed) {
+                        onResult(true, "Bu tarif daha önce onaylanmış.")
+                    } else {
+                        onResult(true, "Tarif onaylandı, stoklar güncellendi.")
+                    }
+                }
+
+            } catch (error: Exception) {
+                withContext(Dispatchers.Main) {
+                    onResult(
+                        false,
+                        error.localizedMessage ?: "Stok güncellenemedi."
+                    )
+                }
+            }
+        }
+    }
+
+ // Firebase AI Logic üzerinden gerçek ev envanterine göre tarif getirir
+ fun tarifleriGetir(
+     mode: RecipeMode,
+     servings: Int = 2,
+     onResult: (Boolean, List<Recipe>, String?) -> Unit
+ ) {
+     if (servings !in 1..12) {
+         onResult(false, emptyList(), "Kişi sayısı 1-12 arasında olmalı.")
+         return
+     }
+
+     val uid = auth.currentUser?.uid
+
+     if (uid == null) {
+         onResult(false, emptyList(), "Önce giriş yapmalısınız.")
+         return
+     }
+
+     CoroutineScope(Dispatchers.IO).launch {
+         try {
+             // 1. Kullanıcının evini bul
+             val userSnapshot = Tasks.await(
+                 db.collection("Users")
+                     .document(uid)
+                     .get()
+             )
+
+             val evId = userSnapshot.getString("evId")
+
+             if (evId.isNullOrBlank()) {
+                 throw Exception("Kullanıcının bir eve bağlantısı yok.")
+             }
+
+             // 2. Ev üyeliğini kontrol et
+             val householdSnapshot = Tasks.await(
+                 db.collection("Households")
+                     .document(evId)
+                     .get()
+             )
+
+             val uyeler = householdSnapshot.get("uyeler") as? List<*>
+
+             if (!householdSnapshot.exists() ||
+                 uyeler?.contains(uid) != true
+             ) {
+                 throw Exception("Bu evin envanterine erişim yetkiniz yok.")
+             }
+
+             // 3. Gerçek envanteri Firestore'dan getir
+             val inventorySnapshot = Tasks.await(
+                 db.collection("Households")
+                     .document(evId)
+                     .collection("Inventory")
+                     .get()
+             )
+
+             val dateFormat = SimpleDateFormat(
+                 "yyyy-MM-dd",
+                 Locale.forLanguageTag("tr-TR")
+             )
+
+             val today = dateFormat.format(Date())
+
+             val calendar = Calendar.getInstance().apply {
+                 add(Calendar.DAY_OF_YEAR, 7)
+             }
+
+             val sevenDaysLater = dateFormat.format(calendar.time)
+
+             // 4. Envanter ürünlerini hazırla
+             val allIngredients = inventorySnapshot.documents.mapNotNull { doc ->
+
+                 val data = doc.data ?: return@mapNotNull null
+
+                 val name = data["urunAdi"] as? String
+                     ?: return@mapNotNull null
+
+                 val quantity = (data["miktar"] as? Number)?.toDouble()
+                     ?: return@mapNotNull null
+
+                 val unit = data["birim"] as? String ?: "ADET"
+
+                 val expirationDate =
+                     (data["sonTuketimTarihi"] as? String)
+                         ?.takeIf {
+                             Regex("\\d{4}-\\d{2}-\\d{2}").matches(it)
+                         }
+
+                 if (name.isBlank() || quantity <= 0) {
+                     return@mapNotNull null
+                 }
+
+                 mapOf<String, Any?>(
+                     "id" to doc.id,
+                     "name" to name.trim(),
+                     "quantity" to quantity,
+                     "unit" to unit,
+                     "expirationDate" to expirationDate
+                 )
+             }
+
+             // Tarihi geçmiş ürünleri çıkar
+             val usableIngredients = allIngredients.filter { item ->
+                 val expirationDate = item["expirationDate"] as? String
+                 expirationDate == null || expirationDate >= today
+             }
+
+             if (usableIngredients.isEmpty()) {
+                 throw Exception("Kullanılabilir envanter ürünü bulunamadı.")
+             }
+
+             // 5. Son 7 gün içinde tarihi yaklaşan ürünleri bul
+             val nearExpiryIngredients = usableIngredients.filter { item ->
+                 val expirationDate = item["expirationDate"] as? String
+
+                 expirationDate != null &&
+                         expirationDate >= today &&
+                         expirationDate <= sevenDaysLater
+             }
+
+             if (mode.value == "expiring_soon" &&
+                 nearExpiryIngredients.isEmpty()
+             ) {
+                 throw Exception(
+                     "Önümüzdeki 7 gün içinde tarihi yaklaşan ürün bulunamadı."
+                 )
+             }
+
+             // 6. Gemini için envanter metnini hazırla
+             val ingredientList = usableIngredients.joinToString("\n") { item ->
+
+                 val expiry = item["expirationDate"] as? String
+
+                 "- ${item["name"]}: ${item["quantity"]} ${item["unit"]}" +
+                         if (expiry != null) ", son tüketim tarihi: $expiry"
+                         else ""
+             }
+
+             val nearExpiryList = nearExpiryIngredients.joinToString("\n") { item ->
+                 "- ${item["name"]}: ${item["quantity"]} ${item["unit"]}, " +
+                         "tarih: ${item["expirationDate"]}"
+             }
+
+             // 7. Tarif moduna göre talimatları belirle
+             val modeInstructions = when (mode.value) {
+
+                 "in_stock" -> """
+                    Yalnızca evde bulunan ürünleri kullan.
+                    Eksik malzeme önerme.
+                    Her tarifin bütün malzemeleri mevcut stoktan karşılanabilmeli.
+                """
+
+                 "missing_items" -> """
+                    Evdeki ürünleri öncelikli kullan.
+                    Her tarifte en fazla 3 eksik malzeme bulunabilir.
+                    Eksik malzemeleri açıkça belirt.
+                """
+
+                 "expiring_soon" -> """
+                    Bugünün tarihi: $today.
+
+                    Her tarifte tarihi önümüzdeki 7 gün içinde dolacak
+                    ürünlerden en az birini kullan.
+
+                    Tarihi geçmiş ürünleri kesinlikle kullanma.
+                """
+
+                 else -> throw Exception("Geçersiz tarif modu.")
+             }
+
+             // 8. Firebase AI Logic modelini başlat
+             val model = Firebase.ai(
+                 backend = GenerativeBackend.googleAI()
+             ).generativeModel(
+                 modelName = "gemini-3.5-flash-lite",
+                 generationConfig = generationConfig {
+                     responseMimeType = "application/json"
+                 }
+             )
+
+             // 9. Gemini'ye tarif isteği gönder
+             val prompt = """
+                Sen Kitch In adlı mutfak uygulamasının yemek asistanısın.
+
+                Bugünün tarihi: $today
+
+                Kullanıcının gerçek mutfak envanteri:
+
+                $ingredientList
+
+                Son 7 gün içinde tarihi yaklaşan ürünler:
+
+                ${nearExpiryList.ifBlank { "Yaklaşan tarihli ürün bulunmuyor." }}
+
+                TARİF MODU:
+
+                $modeInstructions
+
+                $servings kişilik tam 3 farklı yemek tarifi öner.
+
+                Her tarif için:
+                - Yemek adı
+                - Kısa açıklama
+                - Hazırlanma süresi
+                - Malzemeler ve miktarları
+                - Hazırlanış adımları
+
+                Türkçe cevap ver.
+                Sadece geçerli JSON döndür.
+                Markdown kullanma.
+
+                JSON formatı:
+
+                {
+                  "recipes": [
+                    {
+                      "title": "Yemek adı",
+                      "description": "Kısa açıklama",
+                      "preparationTimeMinutes": 20,
+                      "ingredients": [
+                        {
+                          "name": "Domates",
+                          "quantity": 2,
+                          "unit": "adet"
+                        }
+                      ],
+                      "steps": [
+                        "Birinci adım",
+                        "İkinci adım"
+                      ]
+                    }
+                  ]
+                }
+            """.trimIndent()
+
+             val response = model.generateContent(prompt)
+
+             val responseText = response.text
+                 ?: throw Exception("Gemini boş cevap döndürdü.")
+
+             // 10. Gemini cevabını JSON olarak oku
+             val json = JSONObject(responseText)
+
+             val rawRecipes = json.optJSONArray("recipes")
+                 ?: throw Exception("Geçersiz tarif JSON formatı.")
+
+             val nearExpiryIds = nearExpiryIngredients.mapNotNull {
+                 it["id"] as? String
+             }.toSet()
+
+             // 11. Ürün adlarını karşılaştırmak için normalleştir
+             fun normalize(value: String): String {
+                 return Normalizer.normalize(
+                     value.lowercase(Locale.forLanguageTag("tr-TR")),
+                     Normalizer.Form.NFD
+                 )
+                     .replace(Regex("\\p{Mn}+"), "")
+                     .replace("ı", "i")
+                     .trim()
+                     .replace(Regex("\\s+"), " ")
+             }
+
+             // 12. Birimleri ortak ölçüye dönüştür
+             fun toBaseAmount(
+                 quantity: Double,
+                 unit: String
+             ): Pair<String, Double>? {
+
+                 val definition = when (normalize(unit)) {
+
+                     "litre", "l", "lt" -> "volume" to 1000.0
+                     "ml", "mililitre" -> "volume" to 1.0
+                     "su bardagi" -> "volume" to 200.0
+                     "cay bardagi" -> "volume" to 100.0
+                     "yemek kasigi" -> "volume" to 15.0
+                     "tatli kasigi" -> "volume" to 10.0
+                     "cay kasigi" -> "volume" to 5.0
+
+                     "kg", "kilogram" -> "mass" to 1000.0
+                     "g", "gr", "gram" -> "mass" to 1.0
+
+                     "adet", "tane" -> "count" to 1.0
+
+                     else -> null
+                 }
+
+                 return definition?.let {
+                     it.first to quantity * it.second
+                 }
+             }
+
+             // 13. Tarifleri gerçek envanterle eşleştir
+             val recipes = mutableListOf<Recipe>()
+
+             for (recipeIndex in 0 until rawRecipes.length()) {
+
+                 val recipeData = rawRecipes.optJSONObject(recipeIndex)
+                     ?: continue
+
+                 val title = recipeData.optString("title")
+                     .takeIf { it.isNotBlank() }
+                     ?: continue
+
+                 val rawIngredients = recipeData.optJSONArray("ingredients")
+                     ?: continue
+
+                 if (rawIngredients.length() == 0 ||
+                     rawIngredients.length() > 50
+                 ) {
+                     continue
+                 }
+
+                 val parsedIngredients = mutableListOf<RecipeIngredient>()
+                 var invalidRecipe = false
+
+                 for (ingredientIndex in 0 until rawIngredients.length()) {
+
+                     val item = rawIngredients.optJSONObject(ingredientIndex)
+
+                     if (item == null) {
+                         invalidRecipe = true
+                         break
+                     }
+
+                     val name = item.optString("name").trim()
+                     val quantity = item.optDouble(
+                         "quantity",
+                         Double.NaN
+                     )
+                     val unit = item.optString("unit").trim()
+
+                     if (name.isBlank() ||
+                         unit.isBlank() ||
+                         !quantity.isFinite() ||
+                         quantity <= 0
+                     ) {
+                         invalidRecipe = true
+                         break
+                     }
+
+                     // Gerçek stokta yeterli miktar var mı?
+                     val matchedInventory = usableIngredients.firstOrNull { stock ->
+
+                         val stockName = stock["name"] as String
+                         val stockUnit = stock["unit"] as String
+                         val stockQuantity = stock["quantity"] as Double
+
+                         if (normalize(stockName) != normalize(name)) {
+                             return@firstOrNull false
+                         }
+
+                         val stockBase = toBaseAmount(
+                             stockQuantity,
+                             stockUnit
+                         )
+
+                         val requiredBase = toBaseAmount(
+                             quantity,
+                             unit
+                         )
+
+                         if (stockBase != null && requiredBase != null) {
+
+                             stockBase.first == requiredBase.first &&
+                                     stockBase.second + 0.000001 >= requiredBase.second
+
+                         } else {
+
+                             normalize(stockUnit) == normalize(unit) &&
+                                     stockQuantity >= quantity
+                         }
+                     }
+
+                     parsedIngredients.add(
+                         RecipeIngredient(
+                             name = name,
+                             quantity = quantity,
+                             unit = unit,
+                             fromInventory = matchedInventory != null,
+                             inventoryId = matchedInventory?.get("id") as? String
+                         )
+                     )
+                 }
+
+                 if (invalidRecipe) continue
+
+                 val missingItems = parsedIngredients
+                     .filter { !it.fromInventory }
+                     .map { it.name }
+                     .distinct()
+
+                 // Evdekiler modunda eksik ürün kabul etme
+                 if (mode.value == "in_stock" && missingItems.isNotEmpty()) {
+                     continue
+                 }
+
+                 // Eksik ürün modunda en fazla 3 eksik ürün
+                 if (mode.value == "missing_items" &&
+                     missingItems.size > 3
+                 ) {
+                     continue
+                 }
+
+                 // Tarihi yaklaşan ürün modunda en az bir uygun ürünü kullan
+                 if (mode.value == "expiring_soon") {
+
+                     val usesExpiringProduct = parsedIngredients.any { ingredient ->
+                         ingredient.inventoryId != null &&
+                                 ingredient.inventoryId in nearExpiryIds
+                     }
+
+                     if (!usesExpiringProduct) continue
+                 }
+
+                 val rawSteps = recipeData.optJSONArray("steps")
+                     ?: continue
+
+                 val steps = (0 until rawSteps.length()).mapNotNull {
+                     rawSteps.optString(it).takeIf { step ->
+                         step.isNotBlank()
+                     }
+                 }
+
+                 if (steps.isEmpty() || steps.size != rawSteps.length()) {
+                     continue
+                 }
+
+                 val preparationTime = recipeData.optInt(
+                     "preparationTimeMinutes",
+                     20
+                 ).coerceIn(1, 240)
+
+                 recipes.add(
+                     Recipe(
+                         title = title,
+                         description = recipeData.optString("description"),
+                         preparationTimeMinutes = preparationTime,
+                         servings = servings,
+                         ingredients = parsedIngredients,
+                         missingItems = missingItems,
+                         steps = steps,
+                         confirmationId = UUID.randomUUID()
+                             .toString()
+                             .replace("-", "")
+                     )
+                 )
+
+                 if (recipes.size == 3) break
+             }
+
+             if (recipes.isEmpty()) {
+                 throw Exception(
+                     "Gerçek envantere uygun tarif bulunamadı. Yeniden deneyin."
+                 )
+             }
+
+             // 14. Sonucu ana arayüze gönder
+             withContext(Dispatchers.Main) {
+                 onResult(true, recipes, null)
+             }
+
+         } catch (error: Exception) {
+
+             withContext(Dispatchers.Main) {
+                 onResult(
+                     false,
+                     emptyList(),
+                     error.localizedMessage ?: "Tarif oluşturulurken hata oluştu."
+                 )
+             }
+         }
+     }
+ }
     // --- EV / ORTAK ALAN İŞLEMLERİ ---
 
     // Yeni ortak mutfak/ev oluşturur ve oluşturan kullanıcıyı bu eve bağlar
@@ -54,58 +827,131 @@ class KitchenRepository {
         )
 
         val batch = db.batch()
-        batch.set(evRef, yeniEv)
-        batch.set(
-            db.collection("Users").document(uid),
-            mapOf("evId" to evId),
-            SetOptions.merge()
-        )
 
+batch.set(evRef, yeniEv)
+
+// Davet kodunu ayrı ve güvenli bir koleksiyonda sakla
+val davetRef = db.collection("HouseholdInvites")
+    .document(davetKodu)
+
+batch.set(
+    davetRef,
+    mapOf("evId" to evId)
+)
+
+batch.set(
+    db.collection("Users").document(uid),
+    mapOf("evId" to evId),
+    SetOptions.merge()
+)
         batch.commit()
             .addOnSuccessListener { onResult(true, evId) }
             .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
     }
-
     // Davet koduyla var olan bir eve katılır
-    fun davetKoduIleEveKatil(davetKodu: String, onResult: (Boolean, String?) -> Unit) {
-        val uid = auth.currentUser?.uid
-        if (uid == null) {
-            onResult(false, "Önce giriş yapmalısınız.")
-            return
-        }
-
-        val temizKod = davetKodu.trim().uppercase(Locale.ROOT)
-        if (temizKod.isEmpty()) {
-            onResult(false, "Davet kodu boş olamaz.")
-            return
-        }
-
-        db.collection("Households")
-            .whereEqualTo("davetKodu", temizKod)
-            .limit(1)
-            .get()
-            .addOnSuccessListener { snapshot ->
-                val evDoc = snapshot.documents.firstOrNull()
-                if (evDoc == null) {
-                    onResult(false, "Bu davet koduna ait bir ev bulunamadı.")
-                    return@addOnSuccessListener
-                }
-
-                val evId = evDoc.id
-                val batch = db.batch()
-                batch.update(evDoc.reference, "uyeler", FieldValue.arrayUnion(uid))
-                batch.set(
-                    db.collection("Users").document(uid),
-                    mapOf("evId" to evId),
-                    SetOptions.merge()
-                )
-
-                batch.commit()
-                    .addOnSuccessListener { onResult(true, evId) }
-                    .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
-            }
-            .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+    fun davetKoduIleEveKatil(
+    davetKodu: String,
+    onResult: (Boolean, String?) -> Unit
+) {
+    val uid = auth.currentUser?.uid
+    if (uid == null) {
+        onResult(false, "Önce giriş yapmalısınız.")
+        return
     }
+
+    val temizKod = davetKodu.trim().uppercase(Locale.ROOT)
+
+    if (temizKod.isEmpty()) {
+        onResult(false, "Davet kodu boş olamaz.")
+        return
+    }
+
+    // Davet kodunu ayrı koleksiyondan bul
+    db.collection("HouseholdInvites")
+        .document(temizKod)
+        .get()
+        .addOnSuccessListener { davetDoc ->
+
+            if (!davetDoc.exists()) {
+                onResult(false, "Geçersiz davet kodu.")
+                return@addOnSuccessListener
+            }
+
+            val evId = davetDoc.getString("evId")
+
+            if (evId.isNullOrBlank()) {
+                onResult(false, "Davet kodunun ev bilgisi bulunamadı.")
+                return@addOnSuccessListener
+            }
+
+            // Kullanıcının başka bir eve bağlı olup olmadığını kontrol et
+            db.collection("Users")
+                .document(uid)
+                .get()
+                .addOnSuccessListener { userDoc ->
+
+                    val mevcutEvId = userDoc.getString("evId")
+
+                    if (
+                        !mevcutEvId.isNullOrBlank() &&
+                        mevcutEvId != evId
+                    ) {
+                        onResult(
+                            false,
+                            "Zaten başka bir eve bağlısınız."
+                        )
+                        return@addOnSuccessListener
+                    }
+
+                    val evRef = db.collection("Households")
+                        .document(evId)
+
+                    val membershipRef = evRef
+                        .collection("Memberships")
+                        .document(uid)
+
+                    val batch = db.batch()
+
+                    // Katılım kaydı oluştur
+                    batch.set(
+                        membershipRef,
+                        mapOf(
+                            "uid" to uid,
+                            "evId" to evId,
+                            "davetKodu" to temizKod
+                        )
+                    )
+
+                    // Kullanıcıyı evin üyelerine ekle
+                    batch.update(
+                        evRef,
+                        "uyeler",
+                        FieldValue.arrayUnion(uid)
+                    )
+
+                    // Kullanıcının ev bağlantısını güncelle
+                    batch.set(
+                        db.collection("Users").document(uid),
+                        mapOf("evId" to evId),
+                        SetOptions.merge()
+                    )
+
+                    batch.commit()
+                        .addOnSuccessListener {
+                            onResult(true, evId)
+                        }
+                        .addOnFailureListener { e ->
+                            onResult(false, e.localizedMessage)
+                        }
+                }
+                .addOnFailureListener { e ->
+                    onResult(false, e.localizedMessage)
+                }
+        }
+        .addOnFailureListener { e ->
+            onResult(false, e.localizedMessage)
+        }
+}
 
     // Evin bilgilerini (aile adı, davet kodu, üyeler) tek seferlik getirir
     fun evBilgisiniGetir(evId: String, onResult: (Household?) -> Unit) {
@@ -365,5 +1211,96 @@ class KitchenRepository {
             .delete()
             .addOnSuccessListener { onResult(true, "Listeden silindi.") }
             .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+    }
+
+
+    // --- AİLE SOHBETİ & BİLDİRİM İŞLEMLERİ ---
+
+    // Evin sohbet mesajlarını canlı olarak dinler (zaman sırasıyla)
+    fun sohbetiDinle(evId: String): Flow<List<ChatMessage>> = callbackFlow {
+        val listener = db.collection("Households").document(evId)
+            .collection("Messages")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    return@addSnapshotListener
+                }
+                if (snapshot != null) {
+                    val mesajlar = snapshot.toObjects(ChatMessage::class.java)
+                        .sortedBy { it.zamanDamgasi }
+                    trySend(mesajlar)
+                }
+            }
+        awaitClose { listener.remove() }
+    }
+
+    // Aile sohbetine yeni mesaj gönderir
+    // Aile sohbetine yeni mesaj gönderir (isteğe bağlı ürün isteğiyle birlikte)
+    fun mesajGonder(
+        evId: String,
+        gonderenAd: String,
+        metin: String,
+        istenenUrun: String = "",
+        istenenMiktar: Double = 1.0,
+        istenenBirim: String = "ADET",
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        val uid = auth.currentUser?.uid
+        val temizMetin = metin.trim()
+        val temizUrun = istenenUrun.trim()
+
+        if (uid == null || evId.isBlank() || (temizMetin.isEmpty() && temizUrun.isEmpty())) {
+            onResult(false, "Mesaj boş olamaz.")
+            return
+        }
+
+        val birim = normalizeBirim(istenenBirim)
+        val miktar = if (istenenMiktar > 0.0) istenenMiktar else 1.0
+        val gosterilecekMetin = temizMetin.ifEmpty { "$temizUrun lazım ($miktar $birim)" }
+
+        val mesajRef = db.collection("Households").document(evId)
+            .collection("Messages").document()
+
+        val yeniMesaj = ChatMessage(
+            mesajId = mesajRef.id,
+            gonderenId = uid,
+            gonderenAd = gonderenAd.ifBlank { "Aile Üyesi" },
+            metin = gosterilecekMetin,
+            zamanDamgasi = System.currentTimeMillis(),
+            istenenUrun = temizUrun,
+            istenenMiktar = miktar,
+            istenenBirim = birim,
+            alisveriseEklendiMi = false
+        )
+
+        mesajRef.set(yeniMesaj)
+            .addOnSuccessListener { onResult(true, "Mesaj gönderildi.") }
+            .addOnFailureListener { e -> onResult(false, e.localizedMessage) }
+    }
+
+    // Sohbet mesajından doğrudan ortak alışveriş listesine ürün ekler ve mesajı işaretler
+    fun mesajdanAlisveriseEkle(
+        evId: String,
+        mesaj: ChatMessage,
+        urunAdi: String,
+        miktar: Double = 1.0,
+        birim: String = "ADET",
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        alisverisListesineEkle(evId, urunAdi, miktar, birim) { ok, msg ->
+            if (ok && mesaj.mesajId.isNotBlank()) {
+                db.collection("Households").document(evId)
+                    .collection("Messages").document(mesaj.mesajId)
+                    .update("alisveriseEklendiMi", true)
+            }
+            onResult(ok, msg)
+        }
+    }
+
+    // Cihazın FCM bildirim token'ını aktif kullanıcının Firestore kaydına yazar
+    fun fcmTokenKaydet(token: String) {
+        val uid = auth.currentUser?.uid ?: return
+        if (token.isBlank()) return
+        db.collection("Users").document(uid)
+            .set(mapOf("fcmToken" to token), SetOptions.merge())
     }
 }

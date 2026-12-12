@@ -47,6 +47,9 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.firebase.firestore)
     implementation(libs.firebase.auth)
+    implementation(libs.firebase.functions)
+    implementation("com.google.firebase:firebase-ai:18.2.0")
+    implementation("com.google.firebase:firebase-appcheck-debug:20.1.0")
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
@@ -58,4 +61,6 @@ dependencies {
     // ML Kit Text Recognition (Fiş Okuma / OCR için)
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.0")
 
+    // Bildirimler (arkadaşların eklediği)
+    implementation("com.google.firebase:firebase-messaging:26.0.2")
 }
