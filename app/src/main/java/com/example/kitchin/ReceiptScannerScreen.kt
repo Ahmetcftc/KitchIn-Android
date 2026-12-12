@@ -19,10 +19,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 
 // evId: giriş yapan kullanıcının gerçek ev ID'si (MainActivity'den gelir).
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReceiptScannerScreen(evId: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -37,6 +41,9 @@ fun ReceiptScannerScreen(evId: String, modifier: Modifier = Modifier) {
 
     val confirmedProducts = remember { mutableStateListOf<ProductItem>() }
     val receiptScanner = remember { ReceiptScanner(context) }
+
+    // SKT seçici hangi ürün için açık (null = kapalı)
+    var datePickerIndex by remember { mutableStateOf<Int?>(null) }
 
     // Galeriden Görsel Seçici
     val imagePickerLauncher = rememberLauncherForActivityResult(
@@ -283,6 +290,45 @@ fun ReceiptScannerScreen(evId: String, modifier: Modifier = Modifier) {
                                 }
                             }
                         }
+
+                        // KONUM SEÇİMİ
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf("Buzdolabı", "Kiler", "Dondurucu").forEach { yer ->
+                                FilterChip(
+                                    selected = product.konum == yer,
+                                    onClick = { confirmedProducts[index] = product.copy(konum = yer) },
+                                    label = { Text(yer, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+
+                        // SON KULLANMA TARİHİ (isteğe bağlı, YYYY-MM-DD olarak kaydedilir)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = { datePickerIndex = index }) {
+                                Text(
+                                    text = product.sonTuketimTarihi?.let { "SKT: $it" } ?: "SKT ekle (isteğe bağlı)",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            if (product.sonTuketimTarihi != null) {
+                                TextButton(onClick = {
+                                    confirmedProducts[index] = product.copy(sonTuketimTarihi = null)
+                                }) {
+                                    Text("Temizle", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -325,6 +371,37 @@ fun ReceiptScannerScreen(evId: String, modifier: Modifier = Modifier) {
             ) {
                 Text("Ürünleri Mutfak Stoğuna Kaydet")
             }
+        }
+    }
+
+    // SON KULLANMA TARİHİ SEÇİCİ
+    datePickerIndex?.let { secilenIndex ->
+        val datePickerState = rememberDatePickerState()
+        DatePickerDialog(
+            onDismissRequest = { datePickerIndex = null },
+            confirmButton = {
+                TextButton(onClick = {
+                    val millis = datePickerState.selectedDateMillis
+                    if (millis != null && secilenIndex in confirmedProducts.indices) {
+                        // Seçici UTC gece yarısı döndürür; gün kaymasın diye UTC ile biçimliyoruz
+                        val format = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                            timeZone = TimeZone.getTimeZone("UTC")
+                        }
+                        confirmedProducts[secilenIndex] = confirmedProducts[secilenIndex]
+                            .copy(sonTuketimTarihi = format.format(Date(millis)))
+                    }
+                    datePickerIndex = null
+                }) {
+                    Text("Tamam")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { datePickerIndex = null }) {
+                    Text("İptal")
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
         }
     }
 
@@ -474,7 +551,9 @@ fun formatSpeechToText(spokenText: String): String {
 data class ProductItem(
     val name: String,
     val quantity: String,
-    val isAdded: Boolean = true
+    val isAdded: Boolean = true,
+    val konum: String = "Buzdolabı",
+    val sonTuketimTarihi: String? = null
 )
 
 fun convertToInventoryItems(productItems: List<ProductItem>): List<InventoryItem> {
@@ -489,7 +568,8 @@ fun convertToInventoryItems(productItems: List<ProductItem>): List<InventoryItem
             urunAdi = product.name,
             miktar = amount,
             birim = unit,
-            sonTuketimTarihi = null
+            sonTuketimTarihi = product.sonTuketimTarihi,
+            konum = product.konum
         )
     }
 }
