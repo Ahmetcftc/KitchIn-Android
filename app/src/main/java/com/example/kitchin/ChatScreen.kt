@@ -7,6 +7,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -18,7 +20,8 @@ fun ChatScreen(
     kullaniciId: String,
     kullaniciAd: String,
     repo: KitchenRepository,
-    onStatus: (String) -> Unit
+    onStatus: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val mesajlar by repo.sohbetiDinle(evId).collectAsState(initial = emptyList())
     var yeniMesajText by remember { mutableStateOf("") }
@@ -42,10 +45,12 @@ fun ChatScreen(
         return 1.0 to temiz.uppercase(Locale.forLanguageTag("tr-TR"))
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             text = "Aile Sohbeti",
-            style = MaterialTheme.typography.titleLarge
+            style = MaterialTheme.typography.headlineSmall,
+            color = Color(0xFF214E3B),
+            fontWeight = FontWeight.Bold
         )
         Spacer(modifier = Modifier.height(8.dp))
 
@@ -69,13 +74,8 @@ fun ChatScreen(
                     val benimMesajim = mesaj.gonderenId == kullaniciId
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (benimMesajim) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            }
-                        )
+                        colors = CardDefaults.cardColors(containerColor = if (benimMesajim) Color(0xFFEAF2EB) else Color.White),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Row(
@@ -84,7 +84,8 @@ fun ChatScreen(
                             ) {
                                 Text(
                                     text = mesaj.gonderenAd,
-                                    style = MaterialTheme.typography.labelLarge
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color(0xFF214E3B)
                                 )
                                 if (mesaj.zamanDamgasi > 0L) {
                                     Text(
@@ -173,7 +174,8 @@ fun ChatScreen(
                 onValueChange = { yeniMesajText = it },
                 label = { Text("Mesaj yaz...") },
                 singleLine = true,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color(0xFF214E3B), focusedLabelColor = Color(0xFF214E3B), cursorColor = Color(0xFF214E3B))
             )
             Button(
                 onClick = {
@@ -194,7 +196,8 @@ fun ChatScreen(
                             onStatus(msg ?: "Mesaj gönderilemedi.")
                         }
                     }
-                }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF214E3B))
             ) {
                 Text("Gönder")
             }

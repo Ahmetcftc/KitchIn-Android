@@ -11,6 +11,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.google.firebase.messaging.FirebaseMessaging
@@ -19,7 +21,8 @@ import com.google.firebase.messaging.FirebaseMessaging
 fun AlertsScreen(
     evId: String,
     repo: KitchenRepository,
-    onStatus: (String) -> Unit
+    onStatus: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val envanter by repo.envanteriDinle(evId).collectAsState(initial = emptyList())
@@ -55,11 +58,14 @@ fun AlertsScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
             text = "Kritik Stok ve Tarih Uyarıları",
-            style = MaterialTheme.typography.titleLarge
+            style = MaterialTheme.typography.headlineSmall,
+            color = Color(0xFF214E3B),
+            fontWeight = FontWeight.Bold
         )
+        Text("Stok seviyelerini ve tarihleri buradan takip et.", color = Color(0xFF65766C))
         Spacer(modifier = Modifier.height(8.dp))
 
         Button(
@@ -72,7 +78,8 @@ fun AlertsScreen(
                     ornekBildirimTetikle()
                 }
             },
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF214E3B))
         ) {
             Text("Bildirimi Telefona Gönder / Test Et")
         }
@@ -103,9 +110,8 @@ fun AlertsScreen(
 
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.errorContainer
-                        )
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF5F0)),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                     ) {
                         Row(
                             modifier = Modifier
@@ -118,7 +124,7 @@ fun AlertsScreen(
                                 Text(
                                     text = etiket,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.error
+                                    color = Color(0xFF9A4A34)
                                 )
                                 Text(
                                     text = uyari.mesaj,

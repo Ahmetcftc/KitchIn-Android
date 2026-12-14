@@ -9,16 +9,28 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Locale
+import kotlinx.coroutines.delay
 import com.example.kitchin.ui.theme.KitchInTheme
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -54,9 +66,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             KitchInTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    KitchInTestApp(modifier = Modifier.padding(innerPadding))
-                }
+                KitchInTestApp(modifier = Modifier.fillMaxSize())
             }
         }
     }
@@ -71,6 +81,14 @@ fun KitchInTestApp(modifier: Modifier = Modifier) {
     var aktifKullanici by remember { mutableStateOf<User?>(null) }
     var aktifEv by remember { mutableStateOf<Household?>(null) }
     var durumMesaji by remember { mutableStateOf("") }
+    var seciliSekme by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(durumMesaji) {
+        if (durumMesaji.isNotBlank()) {
+            delay(3200)
+            durumMesaji = ""
+        }
+    }
 
     fun bilgileriYenile() {
         if (!girisYapildi) return
@@ -92,23 +110,107 @@ fun KitchInTestApp(modifier: Modifier = Modifier) {
         bilgileriYenile()
     }
 
-    Column(
-        modifier = modifier
+    val anaEkranAcik = girisYapildi && !aktifKullanici?.evId.isNullOrBlank()
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = if (anaEkranAcik) MaterialTheme.colorScheme.background else Color(0xFFF7FAF7),
+        bottomBar = {
+            if (anaEkranAcik) {
+                NavigationBar(
+                    containerColor = Color.White,
+                    tonalElevation = 4.dp
+                ) {
+                    val navColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = Color(0xFF214E3B),
+                        selectedTextColor = Color(0xFF214E3B),
+                        indicatorColor = Color(0xFFEAF2EB),
+                        unselectedIconColor = Color(0xFF75847A),
+                        unselectedTextColor = Color(0xFF75847A)
+                    )
+                    val destinations = listOf(
+                        Triple("Envanter", R.drawable.ic_nav_inventory, 0),
+                        Triple("Alışveriş", R.drawable.ic_nav_shopping, 1),
+                        Triple("Tarif", R.drawable.ic_nav_recipe, 2),
+                        Triple("Sohbet", R.drawable.ic_nav_chat, 3),
+                        Triple("Uyarılar", R.drawable.ic_nav_alerts, 4)
+                    )
+                    destinations.forEach { (label, iconId, index) ->
+                        NavigationBarItem(
+                            selected = seciliSekme == index,
+                            onClick = { seciliSekme = index },
+                            icon = {
+                                Icon(
+                                    painter = androidx.compose.ui.res.painterResource(iconId),
+                                    contentDescription = label
+                                )
+                            },
+                            label = { Text(label, maxLines = 1) },
+                            alwaysShowLabel = true,
+                            colors = navColors
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+      Column(
+        modifier = Modifier
             .fillMaxSize()
+            .padding(innerPadding)
+            .background(
+                if (!girisYapildi || aktifKullanici?.evId.isNullOrBlank()) Color(0xFFF7FAF7)
+                else MaterialTheme.colorScheme.background
+            )
             .padding(16.dp)
-    ) {
-        Text(
-            text = "Kitch In - Test Paneli",
-            style = MaterialTheme.typography.titleLarge
-        )
+      ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            androidx.compose.foundation.Image(
+                painter = androidx.compose.ui.res.painterResource(R.drawable.ic_kitchin_mark),
+                contentDescription = "KitchIn",
+                modifier = Modifier
+                    .size(48.dp)
+                    .background(Color(0xFF214E3B), androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                    .padding(5.dp)
+            )
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onBackground)) {
+                        append("Kitch")
+                    }
+                    withStyle(SpanStyle(color = Color(0xFFF28A62))) {
+                        append("In")
+                    }
+                },
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-1).sp
+                )
+            )
+        }
 
         if (durumMesaji.isNotBlank()) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = durumMesaji,
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodySmall
-            )
+            val isError = listOf("hata", "başarısız", "verilmedi", "izin").any {
+                durumMesaji.contains(it, ignoreCase = true)
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                color = if (isError) Color(0xFFFFF1EC) else Color(0xFFEAF2EB)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(if (isError) "!" else "✓", color = if (isError) Color(0xFF9A4A34) else Color(0xFF214E3B), fontWeight = FontWeight.Bold)
+                    Text(durumMesaji, modifier = Modifier.weight(1f), color = if (isError) Color(0xFF783D2D) else Color(0xFF214E3B), style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = { durumMesaji = "" }) { Text("×", color = Color(0xFF65766C)) }
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -117,134 +219,370 @@ fun KitchInTestApp(modifier: Modifier = Modifier) {
             var ad by remember { mutableStateOf("") }
             var email by remember { mutableStateOf("") }
             var sifre by remember { mutableStateOf("") }
+            var kayitModu by remember { mutableStateOf(true) }
+            var authHatasi by remember { mutableStateOf<String?>(null) }
 
-            OutlinedTextField(
-                value = ad,
-                onValueChange = { ad = it },
-                label = { Text("Adın (Sadece kayıt olurken)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+            val authFieldColors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Color(0xFF214E3B),
+                unfocusedBorderColor = Color(0xFFD8E4DB),
+                focusedLabelColor = Color(0xFF214E3B),
+                cursorColor = Color(0xFF214E3B),
+                focusedContainerColor = Color.White,
+                unfocusedContainerColor = Color.White
             )
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = email,
-                onValueChange = { email = it },
-                label = { Text("E-posta") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = sifre,
-                onValueChange = { sifre = it },
-                label = { Text("Şifre (en az 6 karakter)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(12.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "KitchIn'e hoş geldin",
+                    color = Color(0xFF214E3B),
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.6).sp
+                    ),
+                    maxLines = 2
+                )
+                Text(
+                    text = if (kayitModu) {
+                        "Ortak mutfağını düzenlemek için hesabını hemen oluştur."
+                    } else {
+                        "Hesabına giriş yap, ortak mutfağını yönetmeye devam et."
+                    },
+                    color = Color(0xFF65766C),
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                if (kayitModu) {
+                    OutlinedTextField(
+                        value = ad,
+                        onValueChange = {
+                            ad = it
+                            authHatasi = null
+                        },
+                        label = { Text("Adın") },
+                        singleLine = true,
+                        colors = authFieldColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = {
+                        email = it
+                        authHatasi = null
+                    },
+                    label = { Text("E-posta") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    colors = authFieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = sifre,
+                    onValueChange = {
+                        sifre = it
+                        authHatasi = null
+                    },
+                    label = { Text("Şifre") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    colors = authFieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
                 Button(
                     onClick = {
-                        authManager.girisYap(email, sifre) { ok, msg ->
-                            if (ok) {
-                                durumMesaji = "Giriş başarılı!"
-                                girisYapildi = true
-                            } else {
-                                durumMesaji = "Hata: $msg"
+                        authHatasi = null
+                        durumMesaji = ""
+                        if (kayitModu) {
+                            authManager.kayitOl(ad, email, sifre) { ok, msg ->
+                                if (ok) {
+                                    authHatasi = null
+                                    durumMesaji = "Kayıt başarılı!"
+                                    girisYapildi = true
+                                } else {
+                                    authHatasi = msg ?: "Kayıt sırasında bir sorun oluştu. Tekrar deneyebilirsin."
+                                }
+                            }
+                        } else {
+                            authManager.girisYap(email, sifre) { ok, msg ->
+                                if (ok) {
+                                    authHatasi = null
+                                    durumMesaji = "Giriş başarılı!"
+                                    girisYapildi = true
+                                } else {
+                                    authHatasi = msg ?: "Giriş sırasında bir sorun oluştu. Tekrar deneyebilirsin."
+                                }
                             }
                         }
                     },
-                    modifier = Modifier.weight(1f)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF214E3B),
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp)
                 ) {
-                    Text("Giriş Yap")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Spacer(modifier = Modifier.width(24.dp))
+                        Text(
+                            text = if (kayitModu) "Hesap Oluştur" else "Giriş Yap",
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text("→", style = MaterialTheme.typography.titleLarge)
+                    }
                 }
 
-                OutlinedButton(
-                    onClick = {
-                        authManager.kayitOl(ad, email, sifre) { ok, msg ->
-                            if (ok) {
-                                durumMesaji = "Kayıt başarılı!"
-                                girisYapildi = true
-                            } else {
-                                durumMesaji = "Hata: $msg"
-                            }
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
+                authHatasi?.let { message ->
+                    KitchInErrorCard(
+                        title = if (kayitModu) "Kayıt oluşturulamadı" else "Giriş yapılamadı",
+                        message = message
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Kayıt Ol")
+                    Text(
+                        text = if (kayitModu) "Zaten hesabın var mı?" else "KitchIn'e yeni misin?",
+                        color = Color(0xFF87958B),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    TextButton(
+                        onClick = {
+                            kayitModu = !kayitModu
+                            authHatasi = null
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text(
+                            text = if (kayitModu) "Giriş Yap" else "Hesap Oluştur",
+                            color = Color(0xFF214E3B),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
         } else if (aktifKullanici?.evId.isNullOrBlank()) {
             var aileAdi by remember { mutableStateOf("") }
             var davetKodu by remember { mutableStateOf("") }
+            var aileHatasi by remember { mutableStateOf<String?>(null) }
+            var davetHatasi by remember { mutableStateOf<String?>(null) }
+            var davetHatasiBasligi by remember { mutableStateOf("Kod eşleşmedi") }
+            val familyFieldColors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Color(0xFF214E3B),
+                unfocusedBorderColor = Color(0xFFD8E4DB),
+                focusedLabelColor = Color(0xFF214E3B),
+                cursorColor = Color(0xFF214E3B),
+                focusedContainerColor = Color.White,
+                unfocusedContainerColor = Color.White
+            )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Text("Hoş geldin ${aktifKullanici?.ad ?: ""}")
-                TextButton(onClick = {
-                    authManager.cikisYap()
-                    aktifKullanici = null
-                    aktifEv = null
-                    girisYapildi = false
-                    durumMesaji = "Çıkış yapıldı."
-                }) {
-                    Text("Çıkış Yap")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Hoş geldin${aktifKullanici?.ad?.let { ", $it" } ?: ""}",
+                            color = Color(0xFF214E3B),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Ortak mutfağını oluşturarak başlayabilirsin.",
+                            color = Color(0xFF65766C),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    TextButton(onClick = {
+                        authManager.cikisYap()
+                        aktifKullanici = null
+                        aktifEv = null
+                        girisYapildi = false
+                        durumMesaji = ""
+                    }) {
+                        Text("Çıkış Yap", color = Color(0xFF214E3B))
+                    }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            Text("Yeni Ortak Ev Oluştur", style = MaterialTheme.typography.titleMedium)
-            Spacer(modifier = Modifier.height(6.dp))
-            OutlinedTextField(
-                value = aileAdi,
-                onValueChange = { aileAdi = it },
-                label = { Text("Ev / Aile Adı (Örn: Çiftçi Ailesi)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Button(
-                onClick = {
-                    repo.evOlustur(aileAdi) { ok, msg ->
-                        durumMesaji = if (ok) "Ev oluşturuldu!" else "Hata: $msg"
-                        if (ok) bilgileriYenile()
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                    color = Color.White,
+                    shadowElevation = 1.dp
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Yeni bir aile mutfağı oluştur",
+                            color = Color(0xFF214E3B),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Aile veya ev adını belirle; ortak mutfağınız hemen hazır olsun.",
+                            color = Color(0xFF65766C),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        OutlinedTextField(
+                            value = aileAdi,
+                            onValueChange = {
+                                aileAdi = it
+                                aileHatasi = null
+                            },
+                            label = { Text("Aile / mutfak adı") },
+                            singleLine = true,
+                            colors = familyFieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                aileHatasi = null
+                                repo.evOlustur(aileAdi) { ok, msg ->
+                                    if (ok) {
+                                        durumMesaji = "Ev oluşturuldu!"
+                                        bilgileriYenile()
+                                    } else {
+                                        aileHatasi = msg ?: "Aile mutfağı oluşturulamadı. Tekrar deneyebilirsin."
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF214E3B),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(54.dp)
+                        ) {
+                            Text("Aile Mutfağı Oluştur", fontWeight = FontWeight.Bold)
+                        }
+                        aileHatasi?.let { message ->
+                            KitchInErrorCard(
+                                title = "Aile mutfağı oluşturulamadı",
+                                message = message
+                            )
+                        }
                     }
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Ev Oluştur")
-            }
+                }
 
-            Spacer(modifier = Modifier.height(20.dp))
-            Text("Veya Davet Koduyla Katıl", style = MaterialTheme.typography.titleMedium)
-            Spacer(modifier = Modifier.height(6.dp))
-            OutlinedTextField(
-                value = davetKodu,
-                onValueChange = { davetKodu = it },
-                label = { Text("6 Haneli Davet Kodu") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = {
-                    repo.davetKoduIleEveKatil(davetKodu) { ok, msg ->
-                        durumMesaji = if (ok) "Eve katıldın!" else "Hata: $msg"
-                        if (ok) bilgileriYenile()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    androidx.compose.material3.HorizontalDivider(
+                        modifier = Modifier.weight(1f),
+                        color = Color(0xFFD8E4DB)
+                    )
+                    Text("veya", color = Color(0xFF87958B), style = MaterialTheme.typography.bodySmall)
+                    androidx.compose.material3.HorizontalDivider(
+                        modifier = Modifier.weight(1f),
+                        color = Color(0xFFD8E4DB)
+                    )
+                }
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                    color = Color(0xFFEAF2EB)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Davet kodun mu var?",
+                            color = Color(0xFF214E3B),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Ailenden aldığın 6 haneli kodla mutfağa katıl.",
+                            color = Color(0xFF65766C),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        OutlinedTextField(
+                            value = davetKodu,
+                            onValueChange = {
+                                davetKodu = it.uppercase(Locale.ROOT)
+                                davetHatasi = null
+                                davetHatasiBasligi = "Kod eşleşmedi"
+                            },
+                            label = { Text("6 haneli davet kodu") },
+                            singleLine = true,
+                            colors = familyFieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                davetHatasi = null
+                                repo.davetKoduIleEveKatil(davetKodu) { ok, msg ->
+                                    if (ok) {
+                                        davetHatasi = null
+                                        durumMesaji = "Eve katıldın!"
+                                        bilgileriYenile()
+                                    } else {
+                                        if (msg.equals("Geçersiz davet kodu.", ignoreCase = true)) {
+                                            davetHatasiBasligi = "Kod eşleşmedi"
+                                            davetHatasi = "Bu kodla eşleşen bir aile bulamadık. Kodu kontrol edip yeniden deneyebilirsin."
+                                        } else {
+                                            davetHatasiBasligi = "Aileye katılamadık"
+                                            davetHatasi = msg ?: "Katılma işlemi tamamlanamadı. Tekrar deneyebilirsin."
+                                        }
+                                    }
+                                }
+                            },
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF214E3B)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF214E3B)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(54.dp)
+                        ) {
+                            Text("Davet Kodu ile Katıl", fontWeight = FontWeight.Bold)
+                        }
+                        davetHatasi?.let { message ->
+                            KitchInErrorCard(
+                                title = davetHatasiBasligi,
+                                message = message
+                            )
+                        }
                     }
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Eve Katıl")
+                }
             }
         } else {
             val evId = aktifKullanici?.evId.orEmpty()
-            var seciliSekme by remember { mutableIntStateOf(0) }
+            var cikisOnayiAcik by remember { mutableStateOf(false) }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -262,237 +600,22 @@ fun KitchInTestApp(modifier: Modifier = Modifier) {
                     )
                 }
                 TextButton(onClick = {
-                    authManager.cikisYap()
-                    aktifKullanici = null
-                    aktifEv = null
-                    girisYapildi = false
+                    cikisOnayiAcik = true
                 }) {
-                    Text("Çıkış")
+                    Text("Çıkış Yap", color = Color(0xFF214E3B))
                 }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FilterChip(
-                    selected = seciliSekme == 0,
-                    onClick = { seciliSekme = 0 },
-                    label = { Text("Envanter") }
-                )
-                FilterChip(
-                    selected = seciliSekme == 1,
-                    onClick = { seciliSekme = 1 },
-                    label = { Text("Alışveriş") }
-                )
-                FilterChip(
-                    selected = seciliSekme == 2,
-                    onClick = { seciliSekme = 2 },
-                    label = { Text("AI Tarif") }
-                )
-                FilterChip(
-                    selected = seciliSekme == 3,
-                    onClick = { seciliSekme = 3 },
-                    label = { Text("Sohbet") }
-                )
-                FilterChip(
-                    selected = seciliSekme == 4,
-                    onClick = { seciliSekme = 4 },
-                    label = { Text("Uyarılar") }
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            var urunAdi by remember { mutableStateOf("") }
-            var miktarText by remember { mutableStateOf("1") }
-            var birim by remember { mutableStateOf("ADET") }
-            var sktText by remember { mutableStateOf("") }
-            var kritikEsikText by remember { mutableStateOf("") }
-
-            if (seciliSekme == 0 || seciliSekme == 1) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(
-                        value = urunAdi,
-                        onValueChange = { urunAdi = it },
-                        label = { Text("Ürün") },
-                        singleLine = true,
-                        modifier = Modifier.weight(2f)
-                    )
-                    OutlinedTextField(
-                        value = miktarText,
-                        onValueChange = { miktarText = it },
-                        label = { Text("Miktar") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = birim,
-                        onValueChange = { birim = it },
-                        label = { Text("Birim") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-            }
-
             when (seciliSekme) {
-                0 -> {
-                    val envanter by repo.envanteriDinle(evId).collectAsState(initial = emptyList())
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(
-                            value = sktText,
-                            onValueChange = { sktText = it },
-                            label = { Text("SKT (YYYY-AA-GG)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = kritikEsikText,
-                            onValueChange = { kritikEsikText = it },
-                            label = { Text("Kritik Eşik") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Button(
-                        onClick = {
-                            val miktar = miktarText.replace(",", ".").toDoubleOrNull() ?: 1.0
-                            val esik = kritikEsikText.replace(",", ".").toDoubleOrNull()
-                            val temizSkt = sktText.trim().ifBlank { null }
-                            repo.urunEkle(
-                                evId,
-                                InventoryItem(
-                                    urunAdi = urunAdi,
-                                    miktar = miktar,
-                                    birim = birim,
-                                    sonTuketimTarihi = temizSkt,
-                                    kritikEsik = esik
-                                )
-                            ) { ok, msg ->
-                                durumMesaji = msg ?: ""
-                                if (ok) {
-                                    urunAdi = ""
-                                    sktText = ""
-                                    kritikEsikText = ""
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Envantere Ekle")
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(envanter, key = { it.urunId }) { item ->
-                            Card(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(item.urunAdi, style = MaterialTheme.typography.titleSmall)
-                                        Text("${item.miktar} ${item.birim} • ${item.konum}")
-                                        if (!item.sonTuketimTarihi.isNullOrBlank()) {
-                                            Text(
-                                                "SKT: ${item.sonTuketimTarihi}",
-                                                style = MaterialTheme.typography.bodySmall
-                                            )
-                                        }
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        TextButton(onClick = {
-                                            repo.urunGuncelle(
-                                                evId,
-                                                item.copy(miktar = item.miktar - 1.0)
-                                            ) { _, msg -> durumMesaji = msg ?: "" }
-                                        }) { Text("-") }
-                                        TextButton(onClick = {
-                                            repo.urunGuncelle(
-                                                evId,
-                                                item.copy(miktar = item.miktar + 1.0)
-                                            ) { _, msg -> durumMesaji = msg ?: "" }
-                                        }) { Text("+") }
-                                        TextButton(onClick = {
-                                            repo.urunSil(evId, item.urunId) { _, msg ->
-                                                durumMesaji = msg ?: ""
-                                            }
-                                        }) { Text("Sil") }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                1 -> {
-                    val alisveris by repo.alisverisListesiniDinle(evId).collectAsState(initial = emptyList())
-
-                    Button(
-                        onClick = {
-                            val miktar = miktarText.replace(",", ".").toDoubleOrNull() ?: 1.0
-                            repo.alisverisListesineEkle(evId, urunAdi, miktar, birim) { ok, msg ->
-                                durumMesaji = msg ?: ""
-                                if (ok) urunAdi = ""
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Alışveriş Listesine Ekle")
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(alisveris, key = { it.listeId }) { item ->
-                            Card(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(item.urunAdi, style = MaterialTheme.typography.titleSmall)
-                                        Text("${item.miktar} ${item.birim} • ${item.durum}")
-                                    }
-                                    Row {
-                                        if (item.durum != "Alındı") {
-                                            TextButton(onClick = {
-                                                repo.alindiIsaretleVeEnvantereAktar(evId, item) { _, msg ->
-                                                    durumMesaji = msg ?: ""
-                                                }
-                                            }) { Text("Alındı") }
-                                        }
-                                        TextButton(onClick = {
-                                            repo.alisveristenSil(evId, item.listeId) { _, msg ->
-                                                durumMesaji = msg ?: ""
-                                            }
-                                        }) { Text("Sil") }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                0 -> InventoryScreen(evId, repo, { durumMesaji = it }, Modifier.weight(1f))
+                1 -> ShoppingScreen(evId, repo, { durumMesaji = it }, Modifier.weight(1f))
                 2 -> {
                     AiRecipeScreen(
                         repo = repo,
-                        onStatus = { durumMesaji = it }
+                        onStatus = { durumMesaji = it },
+                        modifier = Modifier.weight(1f)
                     )
                 }
                 3 -> {
@@ -501,16 +624,106 @@ fun KitchInTestApp(modifier: Modifier = Modifier) {
                         kullaniciId = aktifKullanici?.userId.orEmpty(),
                         kullaniciAd = aktifKullanici?.ad.orEmpty(),
                         repo = repo,
-                        onStatus = { durumMesaji = it }
+                        onStatus = { durumMesaji = it },
+                        modifier = Modifier.weight(1f)
                     )
                 }
                 4 -> {
                     AlertsScreen(
                         evId = evId,
                         repo = repo,
-                        onStatus = { durumMesaji = it }
+                        onStatus = { durumMesaji = it },
+                        modifier = Modifier.weight(1f)
                     )
                 }
+            }
+
+            if (cikisOnayiAcik) {
+                AlertDialog(
+                    onDismissRequest = {
+                        cikisOnayiAcik = false
+                    },
+                    title = { Text("Çıkış yapmak istiyor musun?") },
+                    text = { Text("Hesabından çıkış yapılacak. Devam etmek için yeniden giriş yapman gerekir.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            authManager.cikisYap()
+                            aktifKullanici = null
+                            aktifEv = null
+                            girisYapildi = false
+                            durumMesaji = ""
+                            seciliSekme = 0
+                            cikisOnayiAcik = false
+                        }) {
+                            Text("Çıkış Yap", color = Color(0xFF65766C))
+                        }
+                    },
+                    dismissButton = {
+                        Button(
+                            onClick = { cikisOnayiAcik = false },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF214E3B),
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text("İptal Et", fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                    containerColor = Color.White,
+                    titleContentColor = Color(0xFF214E3B)
+                )
+            }
+        }
+      }
+    }
+}
+
+@Composable
+private fun KitchInErrorCard(
+    title: String,
+    message: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+        color = Color(0xFFFFF3EE)
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .background(
+                        Color(0xFFF8DED5),
+                        androidx.compose.foundation.shape.CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "!",
+                    color = Color(0xFF9A4A34),
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = title,
+                    color = Color(0xFF8F432F),
+                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = message,
+                    color = Color(0xFF75564D),
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
         }
     }
