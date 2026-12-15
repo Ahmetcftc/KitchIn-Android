@@ -8,12 +8,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 @Composable
 fun AiRecipeScreen(
     repo: KitchenRepository,
-    onStatus: (String) -> Unit
+    onStatus: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var selectedMode by remember {
         mutableStateOf(RecipeMode.IN_STOCK)
@@ -36,7 +39,7 @@ fun AiRecipeScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
@@ -47,10 +50,12 @@ fun AiRecipeScreen(
             ) {
                 Text(
                     text = "Yapay Zeka Tarif Asistanı",
-                    style = MaterialTheme.typography.titleLarge
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Color(0xFF214E3B),
+                    fontWeight = FontWeight.Bold
                 )
 
-                Text("Tarif türünü seç:")
+                Text("Evdeki malzemelere göre tarifini seç.", color = Color(0xFF65766C))
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -62,7 +67,8 @@ fun AiRecipeScreen(
                             selectedMode = RecipeMode.IN_STOCK
                             recipes = emptyList()
                         },
-                        label = { Text("Evdekiler") }
+                        label = { Text("Evdekiler") },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFFEAF2EB), selectedLabelColor = Color(0xFF214E3B))
                     )
 
                     FilterChip(
@@ -71,7 +77,8 @@ fun AiRecipeScreen(
                             selectedMode = RecipeMode.MISSING_ITEMS
                             recipes = emptyList()
                         },
-                        label = { Text("Eksik ürünler") }
+                        label = { Text("Eksik ürünler") },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFFEAF2EB), selectedLabelColor = Color(0xFF214E3B))
                     )
                 }
 
@@ -81,7 +88,8 @@ fun AiRecipeScreen(
                         selectedMode = RecipeMode.EXPIRING_SOON
                         recipes = emptyList()
                     },
-                    label = { Text("Son kullanma tarihi yaklaşanlar") }
+                    label = { Text("Tarihi yaklaşanlar") },
+                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFFEAF2EB), selectedLabelColor = Color(0xFF214E3B))
                 )
 
                 HorizontalDivider()
@@ -155,7 +163,7 @@ fun AiRecipeScreen(
                     Text(
                         text = "Seçtiğin moda göre tarif önerilerini burada görebilirsin.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.secondary
+                        color = Color(0xFF65766C)
                     )
                 }
             }
@@ -167,7 +175,9 @@ fun AiRecipeScreen(
         ) { recipe ->
 
             Card(
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -176,7 +186,9 @@ fun AiRecipeScreen(
 
                     Text(
                         text = recipe.title,
-                        style = MaterialTheme.typography.titleLarge
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color(0xFF214E3B),
+                        fontWeight = FontWeight.Bold
                     )
 
                     Text(recipe.description)
@@ -190,7 +202,9 @@ fun AiRecipeScreen(
 
                     Text(
                         "Malzemeler",
-                        style = MaterialTheme.typography.titleMedium
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color(0xFF214E3B),
+                        fontWeight = FontWeight.SemiBold
                     )
 
                     recipe.ingredients.forEach { ingredient ->
@@ -218,7 +232,9 @@ fun AiRecipeScreen(
 
                     Text(
                         "Hazırlanışı",
-                        style = MaterialTheme.typography.titleMedium
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color(0xFF214E3B),
+                        fontWeight = FontWeight.SemiBold
                     )
 
                     recipe.steps.forEachIndexed { index, step ->
@@ -258,6 +274,7 @@ fun AiRecipeScreen(
                                 )
                             }
                         },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF214E3B)),
                         enabled = canConfirm &&
                                 !isConfirmed &&
                                 busyRecipeId == null,
