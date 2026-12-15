@@ -28,12 +28,95 @@ import java.util.TimeZone
 import java.util.UUID
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.content
+import android.graphics.Bitmap
 
 class KitchenRepository {
     private val db = FirebaseFirestore.getInstance()
     private val auth = FirebaseAuth.getInstance()
     private val functions = FirebaseFunctions.getInstance("us-central1")
     private val trLocale = Locale.forLanguageTag("tr-TR")
+
+    /** Fiş görselini Firebase AI Logic / Gemini ile ürün listesine çevirir. */
+    suspend fun urunleriGorseldenTani(bitmap: Bitmap): List<InventoryItem> {
+        val prompt = content {
+            image(bitmap)
+            text(urunTanimlamaTalimat)
+        }
+        return urunYanitiOku(aiModel().generateContent(prompt).text)
+    }
+
+    suspend fun urunleriMetindenTani(text: String): List<InventoryItem> {
+        require(text.isNotBlank()) { "Önce konuşma metnini kontrol edin." }
+        val prompt = """
+            Kullanıcının Türkçe söylediği alışveriş listesi:
+            $text
+
+            Her ayrı ürünü JSON ürün listesine çevir. Ürünleri birleştirme.
+            Konuşmada geçen miktar ve birimi aynen kullan; miktar söylenmediyse 1 ADET kabul et.
+            Fiyatları, toplamları ve ürün olmayan kelimeleri atla. Yeni ürün uydurma.
+            $urunTanimlamaTalimat
+        """.trimIndent()
+        return urunYanitiOku(aiModel(jsonOutput = true).generateContent(prompt).text)
+    }
+
+    private fun aiModel(jsonOutput: Boolean = false) = Firebase.ai(
+        backend = GenerativeBackend.googleAI()
+    ).generativeModel(
+        modelName = "gemini-3.5-flash-lite",
+        generationConfig = if (jsonOutput) generationConfig { responseMimeType = "application/json" } else null
+    )
+
+    private fun urunYanitiOku(responseText: String?): List<InventoryItem> {
+        val rawResponse = responseText?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: throw Exception("Gemini boş cevap döndürdü.")
+
+        // Gemini cevabının içindeki JSON nesnesini bul.
+        val jsonStart = rawResponse.indexOf('{')
+        val jsonEnd = rawResponse.lastIndexOf('}')
+
+        if (jsonStart == -1 || jsonEnd < jsonStart) {
+            throw Exception("Gemini geçerli bir JSON cevabı döndürmedi.")
+        }
+
+        // Markdown işaretlerini ve JSON dışındaki metinleri ayıkla.
+        val jsonText = rawResponse.substring(jsonStart, jsonEnd + 1)
+
+        val json = JSONObject(jsonText)
+
+        val products = json.optJSONArray("products")
+            ?: throw Exception("Ürün listesi okunamadı. Fişi veya ses kaydını tekrar deneyin.")
+
+        return (0 until products.length()).mapNotNull { index ->
+            val item = products.optJSONObject(index) ?: return@mapNotNull null
+
+            val name = item.optString("name").trim()
+            val quantity = item.optDouble("quantity", 1.0)
+
+            if (name.isBlank() || !quantity.isFinite() || quantity <= 0.0) {
+                return@mapNotNull null
+            }
+
+            InventoryItem(
+                urunAdi = name,
+                miktar = quantity,
+                birim = item.optString("unit", "ADET").trim().ifBlank { "ADET" }
+            )
+        }.also {
+            if (it.isEmpty()) {
+                throw Exception("Ürün tanınamadı. Daha net bir fiş veya kayıt deneyin.")
+            }
+        }
+    }
+
+    private val urunTanimlamaTalimat = """
+        Görseldeki veya metindeki alışveriş ürünlerini çıkar. Fiyatları ürün sanma.
+        Yalnızca ürün adı, miktar ve birim döndür. Emin olmadığın ürünü ekleme.
+        Türkçe cevap ver ve yalnızca şu JSON biçimini kullan:
+        {"products":[{"name":"Domates","quantity":2,"unit":"ADET"}]}
+        Miktar/birim belirtilmemişse quantity 1 ve unit "ADET" kullan.
+    """.trimIndent()
 
     // --- YARDIMCI FONKSİYONLAR ---
 
